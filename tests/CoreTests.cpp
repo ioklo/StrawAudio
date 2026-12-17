@@ -88,10 +88,10 @@ void RingConcurrency()
     Require(ordered, "Concurrent ring ordering/ownership");
 }
 
-void Resampling(double rate)
+void Resampling(double rate, bool backlog = false)
 {
     auto inputFrames = static_cast<size_t>(rate);
-    straw::FrameRing ring{inputFrames + 512, 8};
+    straw::FrameRing ring{inputFrames / 2 + 512, 8};
     AudioStreamBasicDescription format{
         rate, kAudioFormatLinearPCM, kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, 8, 1, 8, 2, 32, 0};
     straw::Converter converter{format, ring};
@@ -114,6 +114,10 @@ void Resampling(double rate)
         auto bytes = std::span<const char>{reinterpret_cast<const char*>(input.data()), count * 8};
         Require(ring.Push(bytes) == count, "Converter test input overflow");
         offset += count;
+
+        // 500ms 링의 75%를 넘는 400ms 적체도 버리지 않고 연속된 PCM으로 복원한다.
+        if (backlog && offset < inputFrames * 4 / 10)
+            continue;
 
         for (;;)
         {
@@ -161,6 +165,7 @@ void OptionsValidation()
     };
     auto defaults = Parse({"strawaudio"});
     Require(defaults.host == "127.0.0.1" && defaults.mute && defaults.packetBytes == 1024, "Default options");
+    Require(defaults.bufferMs == 500, "Continuity-first ring capacity");
     auto ipv6 = Parse({"strawaudio", "[::1]:5001", "--keep-local", "--buffer-ms", "20"});
     Require(ipv6.host == "::1" && ipv6.port == "5001" && !ipv6.mute, "IPv6 parsing");
 
@@ -200,6 +205,9 @@ int main()
         Resampling(44100);
         Resampling(48000);
         Resampling(96000);
+        Resampling(44100, true);
+        Resampling(48000, true);
+        Resampling(96000, true);
         std::cout << "Ring, concurrent ownership, options, and streaming SRC passed\n";
         return 0;
     }

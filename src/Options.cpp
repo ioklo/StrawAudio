@@ -122,7 +122,7 @@ Output: 48000 Hz, stereo, signed 16-bit little-endian; no packet headers
 
   --keep-local          Keep Mac speakers playing (default: mute while capturing)
   --packet-bytes N      UDP payload, 64..1400, multiple of 4 (default: 1024)
-  --buffer-ms N         Input ring capacity, 20..1000 ms (default: 100)
+  --buffer-ms N         Input ring capacity, 20..1000 ms (default: 500)
   --stats N             Statistics interval in seconds, 0 disables (default: 5)
   --duration N          Stop after N seconds; default: until Ctrl+C
   --test-tone HZ        Send a -18 dBFS sine wave, without capturing or muting

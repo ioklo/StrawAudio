@@ -1,12 +1,14 @@
 #include "strawaudio/UdpSender.hpp"
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fcntl.h>
 #include <memory>
 #include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <thread>
 
 namespace straw {
 UdpSender::UdpSender(std::string_view host, std::string_view port, size_t packetBytes, Counters& counters)
@@ -48,8 +50,8 @@ UdpSender::UdpSender(std::string_view host, std::string_view port, size_t packet
 
         if (flags >= 0 && nonblocking == 0 && closeOnExec == 0 && connected == 0)
         {
-            // 커널 송신 큐도 작게 유지한다. 실제 크기는 OS가 조정할 수 있다.
-            int sendBuffer{8192};
+            // 입력 적체를 해소할 때의 짧은 송신 묶음을 흡수한다. 실제 크기는 OS가 조정할 수 있다.
+            int sendBuffer{65536};
             setsockopt(candidate, SOL_SOCKET, SO_SNDBUF, &sendBuffer, sizeof(sendBuffer));
             socket = candidate;
             return;
@@ -87,24 +89,54 @@ void UdpSender::Append(std::span<char> bytes)
 
 void UdpSender::SendPacket()
 {
-    auto sent = send(socket, packet.data(), packet.size(), 0);
+    using Clock = std::chrono::steady_clock;
+    auto deadline = Clock::now() + std::chrono::milliseconds{20};
 
-    if (sent == static_cast<ssize_t>(packet.size()))
+    for (;;)
     {
-        counters.sentBytes.fetch_add(packet.size(), std::memory_order_relaxed);
-        counters.sentPackets.fetch_add(1, std::memory_order_relaxed);
-        return;
+        auto sent = send(socket, packet.data(), packet.size(), 0);
+
+        if (sent == static_cast<ssize_t>(packet.size()))
+        {
+            // 송신 스레드만 최댓값을 갱신한다. 첫 전송 전 준비 시간은 제외한다.
+            auto now = Clock::now();
+
+            if (lastSend != Clock::time_point{})
+            {
+                auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - lastSend);
+                auto gap = static_cast<uint64_t>(elapsed.count());
+
+                if (gap > counters.maxSendGapUs.load(std::memory_order_relaxed))
+                    counters.maxSendGapUs.store(gap, std::memory_order_relaxed);
+            }
+
+            lastSend = now;
+            counters.sentBytes.fetch_add(packet.size(), std::memory_order_relaxed);
+            counters.sentPackets.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+
+        auto error = errno;
+        auto retryable = sent < 0 && (error == EAGAIN || error == EWOULDBLOCK || error == ENOBUFS || error == EINTR);
+
+        if (!retryable || Clock::now() >= deadline)
+        {
+            counters.droppedPackets.fetch_add(1, std::memory_order_relaxed);
+
+            if (sent < 0 && !retryable)
+                counters.sendErrors.fetch_add(1, std::memory_order_relaxed);
+
+            return;
+        }
+
+        // 캡처 콜백과 무관한 송신 스레드에서만 유한하게 기다린다. busy loop와 무제한 적체를 막는다.
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
-
-    counters.droppedPackets.fetch_add(1, std::memory_order_relaxed);
-
-    if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOBUFS && errno != EINTR)
-        counters.sendErrors.fetch_add(1, std::memory_order_relaxed);
 }
 
 void UdpSender::DiscardPartial()
 {
-    // 종료·적체 해소 때 오래된 꼬리를 다음 오디오에 붙이지 않는다.
+    // 종료 시 완성되지 않은 패킷은 전송하지 않는다.
     used = 0;
 }
 } // namespace straw

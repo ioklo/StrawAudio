@@ -1,5 +1,6 @@
 #pragma once
 #include "Audio.hpp"
+#include <chrono>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -17,6 +18,7 @@ public:
 
 private:
     void SendPacket();
+    std::chrono::steady_clock::time_point lastSend{};
     int socket = -1;
     Counters& counters;
     std::vector<char> packet;

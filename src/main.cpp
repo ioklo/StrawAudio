@@ -21,7 +21,8 @@ void PrintStats(straw::Stats stats, double elapsed)
               << stats.sentPackets << " packets, avg=" << kilobytesPerSecond << " kB/s"
               << ", overruns=" << stats.overruns << ", input_drop=" << stats.droppedFrames
               << ", stale_drop=" << stats.staleFrames << ", udp_drop=" << stats.droppedPackets
-              << ", udp_errors=" << stats.sendErrors << ", non_silent=" << stats.nonSilentFrames << " frames\n";
+              << ", udp_errors=" << stats.sendErrors << ", max_send_gap_ms=" << double(stats.maxSendGapUs) / 1000
+              << ", non_silent=" << stats.nonSilentFrames << " frames\n";
 }
 } // namespace
 

@@ -24,8 +24,15 @@ cmake --build build -j 4
 Windows에서 먼저 수신기를 실행합니다. FFplay가 PATH에 있어야 합니다.
 
 ```powershell
-ffplay -nodisp -noinfbuf -fflags nobuffer -probesize 32 -analyzeduration 1 -f s16le -sample_rate 48000 -ch_layout stereo -i "udp://0.0.0.0:5000"
+ffplay -nodisp -noinfbuf -probesize 192000 -analyzeduration 1000000 -f s16le -sample_rate 48000 -ch_layout stereo -i "udp://0.0.0.0:5000?buffer_size=262144&fifo_size=2048"
 ```
+
+끊김 완화를 우선하는 수신 설정입니다. 기존 수신기도 종료 후 위 명령으로 다시 실행하세요.
+`-fflags nobuffer`를 제거하고 초기 분석에 최대 1초를 허용합니다. UDP 소켓 요청 용량은 256KiB,
+수신 FIFO는 2048 × 188바이트(약 376KiB)로 유한하게 둡니다. 이는 큐 용량이며 고정 재생 지연이나
+최소 선버퍼 시간을 보장하지 않습니다. 시작 지연과 실제 버퍼 크기는 FFplay·OS에 따라 달라집니다.
+옵션 기준: [FFplay 문서](https://ffmpeg.org/ffplay-all.html),
+[UDP 프로토콜 문서](https://ffmpeg.org/ffmpeg-protocols.html#udp).
 
 Windows 방화벽에서 수신 UDP 5000 포트를 허용해야 합니다.
 맥에서는 수신 PC의 실제 IP 주소를 지정합니다. 아래 주소는 문서용 예시이므로 바꿔야 합니다.
@@ -63,7 +70,7 @@ macOS 버전과 실행 방식에 따라 StrawAudio 또는 실행한 터미널/Co
 | --- | --- | --- |
 | `--keep-local` | 꺼짐 | 맥 원래 출력을 유지 |
 | `--packet-bytes N` | 1024 | 64~1400, 4의 배수인 UDP payload |
-| `--buffer-ms N` | 100 | 고정 입력 링 용량, 20~1000ms |
+| `--buffer-ms N` | 500 | 고정 입력 링 용량, 20~1000ms |
 | `--stats N` | 5 | 통계 출력 간격(초), 0이면 주기 출력 안 함 |
 | `--duration N` | 무제한 | 지정 초 후 종료 |
 | `--test-tone HZ` | 꺼짐 | 캡처·음소거 없이 -18dBFS 테스트음 송신 |
@@ -86,10 +93,13 @@ HAL 콜백은 미리 할당한 링으로 복사만 수행합니다. 콜백에서
 변환과 리샘플링은 Apple AudioConverter가 처리합니다. packed stereo PCM의 실제 포맷을 조회·검증하며
 interleaved/planar 입력을 처리합니다. 지원하지 않는 포맷은 오류로 종료합니다.
 
-48kHz Float32 stereo 입력과 기본 100ms 링은 38400바이트입니다. 입력 staging은 4096프레임,
+48kHz Float32 stereo 입력과 기본 500ms 링은 192000바이트(187.5KiB)입니다. 입력 staging은 4096프레임,
 출력 블록은 256프레임이고 패킷 버퍼와 커널 송신 큐도 유한합니다. 이 값은 전체 프로세스 메모리와 다릅니다.
-링이 가득 차면 새 입력을 버리고, 소비자가 적체·오버런·지연을 감지하면 최신 약 10ms만 남기고
-변환기와 패킷 꼬리를 초기화합니다. 전송 지연을 쌓는 대신 일시적인 오디오 손실을 허용합니다.
+짧은 정체에는 저장된 입력을 버리거나 변환기를 초기화하지 않고 순서대로 전송합니다.
+링 용량을 넘는 새 입력만 버립니다. `--buffer-ms`는 입력 큐 상한이며 평소에 그만큼 기다리지는 않습니다.
+커널 송신 큐는 64KiB를 요청하고, 일시적인 송신 불가에는 패킷당 최대 약 20ms 동안 재시도합니다.
+OS 스케줄링으로 대기 시간이 늘 수 있으며, 기한 만료 또는 복구 불가 오류이면 해당 패킷을 버립니다.
+수신 이후의 네트워크 손실을 재전송하는 기능은 아닙니다.
 idle 시 송신 스레드는 2ms 간격으로 확인합니다. 콜백을 깨우기 위한 락·시스템 호출은 추가하지 않았습니다.
 
 `Session`은 CLI와 독립적으로 리소스와 스레드 수명을 소유하므로 후속 AppKit 메뉴바에서 재사용할 수 있습니다.
@@ -104,7 +114,8 @@ ctest --test-dir build --output-on-failure
 
 코어 테스트는 SPSC 순서·wrap/overflow·planar 복사·동시 접근·인자 오류를 검사합니다.
 44.1/48/96kHz Float32 입력을 작은 청크로 넣고 임시 입력 고갈 이후에도 피치·좌우 관계·길이가
-유지되는지 검사합니다. UDP 테스트는 실제 실행 파일을 IPv4/IPv6 localhost에 연결해 패킷 크기,
+유지되는지 검사하며, 400ms 입력 적체 후에도 같은 조건을 확인합니다.
+UDP 테스트는 실제 실행 파일을 IPv4/IPv6 localhost에 연결해 패킷 크기,
 PCM 주파수·진폭·interleaving과 Ctrl+C/SIGTERM 종료를 검사합니다. 일반 CTest는 캡처 권한을 요청하지 않습니다.
 
 실제 캡처 테스트는 별도로 실행합니다. **3초 테스트음을 재생하며 기본 실행은 원래 출력을 음소거합니다.**
@@ -130,6 +141,9 @@ python3 scripts/profile.py --capture --seconds 10
 
 ## 현재 확인 범위와 제한
 
+- 2026-12-17 연속성 우선 정책으로 변경 후 빌드·서식 검사·코어/UDP CTest 2개를 통과했습니다.
+  실제 캡처와 Windows 청취는 변경 후 재검증하지 않았으며 끊김 해소 여부는 아직 확인하지 않았습니다.
+
 - 2026-11-26 Apple Silicon macOS에서 Release 빌드·서식 검사·코어/UDP CTest 2개를 통과했습니다.
 - BlackHole이 기본 스트리밍 경로로 사용 중인 환경에서 실제 Tap 캡처를 확인했습니다.
   6초 테스트에서 좌우 알려진 주파수를 검출했고 input/UDP drop과 overrun은 0이었습니다.
@@ -148,3 +162,32 @@ python3 scripts/profile.py --capture --seconds 10
 
 코드 위치는 [코드 지도](docs/code-map.md), 작업 규칙은 [AGENTS.md](AGENTS.md)를 참고하세요.
 Apple API 기준은 [Capturing system audio with Core Audio taps](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps)입니다.
+
+## 끊김 진단
+
+맥의 `max_send_gap_ms`는 실행 이후 연속된 두 UDP 송신 성공 사이의 최대 간격입니다.
+재빌드 전에 시작한 송신기는 재시작해야 표시됩니다. 5초 평균이 정상이어도 이 값이 급증할 수 있습니다.
+
+Windows에서 일반 스트림과 겹치지 않는 수신 가능 UDP 포트를 골라
+[측정 스크립트](scripts/measure-udp.ps1)를 PowerShell로 먼저 실행합니다. 기본 포트는 5001입니다.
+FFplay와 같은 포트에 동시에 바인딩하지 마세요. 별도 포트가 없다면 기존 송수신을 모두 멈추고
+양쪽 모두 5000으로 바꾸세요.
+
+```powershell
+.\measure-udp.ps1 -Port 5001
+```
+
+60초 안에 맥의 별도 터미널에서 수신 PC 주소로 실행합니다. 이 시험은 캡처와 재생을 거치지 않습니다.
+
+```sh
+./build/strawaudio 192.0.2.10:5001 --test-tone 997 --duration 30
+```
+
+마지막 송신 후 약 3초 뒤 Windows 결과와 맥의 최종 통계를 비교합니다.
+수신기는 첫 송신 주소와 포트만 집계하고 오디오를 저장하지 않습니다.
+
+- `received`가 송신 패킷 수보다 적으면 경로 또는 수신 측 누락, 조기 종료를 점검합니다.
+- 수신 `max_gap_ms`만 크면 네트워크 지연과 수신 프로세스 스케줄링을 함께 확인합니다.
+- 양쪽 최대 간격이 크면 송신 정체도 가능합니다. 최댓값이 같은 사건인지는 별도 확인이 필요합니다.
+- 패킷 수가 같아도 재정렬이나 중복은 판별할 수 없습니다. 30/100ms 초과 횟수는 관찰용이며
+  실제 재생 버퍼 고갈 기준이 아닙니다. 테스트음이 정상이어도 실제 캡처와 FFplay 재생은 따로 확인해야 합니다.

@@ -65,9 +65,6 @@ struct Session::Impl
         std::array<float, blockFrames * 2> tone{};
         uint64_t toneFrame{};
         auto nextTone = Clock::now();
-        auto lastProgress = Clock::now();
-        auto previousDrops = counters.droppedInput.load(std::memory_order_relaxed);
-        auto keepFrames = static_cast<size_t>(inputFormat.mSampleRate * 0.010);
 
         while (!stopping.load(std::memory_order_relaxed))
         {
@@ -97,26 +94,7 @@ struct Session::Impl
                     std::chrono::duration<double>{double(blockFrames) / 48000});
             }
 
-            auto now = Clock::now();
-            auto drops = counters.droppedInput.load(std::memory_order_relaxed);
-            auto nearFull = ring->Available() >= ring->Capacity() * 3 / 4;
-            auto stalled = now - lastProgress > std::chrono::milliseconds{options.bufferMs};
-
-            if (nearFull || stalled || drops != previousDrops)
-            {
-                auto discarded = ring->KeepNewest(keepFrames);
-                counters.staleInput.fetch_add(discarded, std::memory_order_relaxed);
-
-                if (discarded || drops != previousDrops || stalled)
-                {
-                    converter->Reset();
-                    sender->DiscardPartial();
-                }
-
-                previousDrops = drops;
-                lastProgress = now;
-            }
-
+            // 짧은 정체는 링의 여유로 흡수한다. 저장된 오디오와 SRC 상태를 보존해 순서대로 보낸다.
             auto frames = converter->Read(pcm);
 
             if (!frames)
@@ -125,7 +103,6 @@ struct Session::Impl
                 continue;
             }
 
-            lastProgress = now;
             uint64_t nonSilent{};
 
             for (size_t i = 0; i < frames; ++i)
@@ -231,7 +208,8 @@ Stats Session::GetStats() const
         counters.droppedPackets.load(std::memory_order_relaxed),
         counters.sendErrors.load(std::memory_order_relaxed),
         counters.callbacks.load(std::memory_order_relaxed),
-        counters.nonSilentFrames.load(std::memory_order_relaxed)};
+        counters.nonSilentFrames.load(std::memory_order_relaxed),
+        counters.maxSendGapUs.load(std::memory_order_relaxed)};
 }
 
 std::string Session::Failure() const

@@ -1,16 +1,25 @@
 # Run before the separate test-tone sender. No playback or audio files.
-param([ValidateRange(1,65535)][int]$Port = 5001)
+param(
+    [ValidateRange(1,65535)][int]$Port = 5001,
+    [ValidateRange(1,300)][int]$WaitSeconds = 60
+)
 $ErrorActionPreference = 'Stop'
 $receiver = [System.Net.Sockets.UdpClient]::new()
 try {
     $receiver.Client.ReceiveBufferSize = 262144
     $receiver.Client.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, $Port))
     $peer = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
-    Write-Host "Waiting up to 60 seconds on UDP $Port"
-    $receiver.Client.ReceiveTimeout = 60000
+    Write-Host "Listening on IPv4 UDP $Port. Start the Mac sender within $WaitSeconds seconds:"
+    Write-Host "./build/strawaudio WINDOWS_IPV4:$Port --test-tone 997 --duration 30"
+    Write-Host "Replace WINDOWS_IPV4 with this PC's LAN IPv4 address."
+    if (-not $receiver.Client.Poll(($WaitSeconds * 1000000), [System.Net.Sockets.SelectMode]::SelectRead)) {
+        Write-Warning "received=0 on UDP $Port. Check sender, destination IPv4, port and inbound UDP rules for PowerShell."
+        exit 1
+    }
     $first = $receiver.Receive([ref]$peer)
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
     $source = $peer
+    Write-Host "First packet received. Measuring until 3 seconds of inactivity or 120 seconds total."
     $receiver.Client.ReceiveTimeout = 3000
     $count = 1
     $previous = 0.0
